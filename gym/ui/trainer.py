@@ -1,6 +1,6 @@
 """Trainer dashboard, coaching, and attendance page builders."""
 
-# Viva: trainer requests, assigned-member coaching, and GPS UI live here.
+# Trainer request, coaching, and GPS attendance pages.
 from django.urls import reverse
 
 from .common import (
@@ -20,7 +20,7 @@ from .common import (
 )
 
 
-# Requests, assigned-member coaching, profile, and GPS attendance.
+# --- Trainer dashboard and assigned-member cards ---
 def trainer_dashboard_page(request, data, values=None, errors=None):
     values, errors = values or {}, errors or {}
     trainer = data["trainer"]
@@ -69,6 +69,12 @@ def trainer_dashboard_page(request, data, values=None, errors=None):
     for member in members:
         latest = getattr(member.user, "todays_attendance", [])
         inside = bool(latest and latest[0].status == "INSIDE_GYM")
+        if inside:
+            attendance_label = "Currently checked in"
+            attendance_variant = "success"
+        else:
+            attendance_label = "Currently checked out"
+            attendance_variant = "secondary"
         selected_ids = {ex.pk for ex in member.selected_exercises}
         choices = "".join(
             checkbox_card(
@@ -84,7 +90,7 @@ def trainer_dashboard_page(request, data, values=None, errors=None):
             '<article class="subcard">'
             f'<div class="row-between"><div><h3 class="section-title mb-0">{e(display_name)}</h3>'
             f'<div class="small muted">{e(member.phone)} · {e(member.user.email)}</div></div>'
-            f'{badge("Currently checked in" if inside else "Currently checked out", "success" if inside else "secondary")}</div>'
+            f'{badge(attendance_label, attendance_variant)}</div>'
             f'<div class="small mt-2 mb-2">{e(member.height)} cm · {e(member.weight)} kg · BMI: {_bmi_badge(member.height, member.weight)}</div>'
             f'<p class="small mb-1"><strong>Exercises:</strong> {ex_names}</p>'
             f'<p class="small mb-2"><strong>Diet note:</strong> {e(member.diet_note or "No note yet")}</p>'
@@ -108,8 +114,18 @@ def trainer_dashboard_page(request, data, values=None, errors=None):
         gym_settings,
         can_check_in=True,
     )
-    account_open = " open" if any(k in errors for k in ("first_name", "last_name", "email", "phone", "specialization", "old_password", "new_password1", "new_password2")) else ""
-    current_status = f'Inside since {current.check_in_time.strftime("%H:%M")}' if current else "Checked out"
+    account_fields = (
+        "first_name", "last_name", "email", "phone", "specialization",
+        "old_password", "new_password1", "new_password2",
+    )
+    account_open = ""
+    if any(field in errors for field in account_fields):
+        account_open = " open"
+
+    if current:
+        current_status = f'Inside since {current.check_in_time.strftime("%H:%M")}'
+    else:
+        current_status = "Checked out"
     content = (
         '<header class="page-header">'
         f'<div><p class="eyebrow">Trainer workspace</p>'

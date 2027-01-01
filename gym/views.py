@@ -19,6 +19,7 @@ from django.shortcuts import redirect
 from django.utils import timezone
 
 from . import db, geo, validators
+from .middleware import TRAINER_TIMEOUT_SECONDS
 from .ui import (
     admin_dashboard_page,
     admin_payments_page,
@@ -64,9 +65,7 @@ ROLE_DASHBOARD_URLS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Helpers & access-control decorators
-# ---------------------------------------------------------------------------
+# --- Shared date, session, and role access helpers ---
 
 
 def _today():
@@ -79,7 +78,10 @@ def _establish_session(request, user_id, role):
     request.session["user_id"] = user_id
     request.session["role"] = role
     request.session["gymflow_last_activity"] = time.time()
-    timeout = 3600 if role == "trainer" else settings.SESSION_COOKIE_AGE
+    if role == "trainer":
+        timeout = TRAINER_TIMEOUT_SECONDS
+    else:
+        timeout = settings.SESSION_COOKIE_AGE
     request.session.set_expiry(timeout)
 
 
@@ -133,12 +135,15 @@ def _handle_password_change(request):
 def _create_user_account(data, role):
     user_data = dict(data)
     user_data["password"] = make_password(data["password"])
-    profile_keys = ("phone", "dob", "height", "weight") if role == "member" else ("phone", "specialization")
+    if role == "member":
+        profile_keys = ("phone", "dob", "height", "weight")
+    else:
+        profile_keys = ("phone", "specialization")
     profile_data = {key: data[key] for key in profile_keys}
     return db.create_user_profile(user_data, role, profile_data)
 
 
-# === GEOFENCE ATTENDANCE ===
+# --- Shared Member and Trainer geofence attendance handler ---
 # Shared handler for Member (/dashboard/member/attendance/) and Trainer (/dashboard/trainer/attendance/) GPS check-in/out.
 def _handle_geofence_attendance(request, role, redirect_name):
     """Validate GPS coordinates against gym geofence and record check-in/out."""
@@ -169,6 +174,7 @@ def _handle_geofence_attendance(request, role, redirect_name):
         messages.error(request, "Gym GPS location is not configured yet. Please contact the Admin.")
         return redirect(redirect_name)
 
+    # Compare the GPS point with the gym location before recording attendance.
     distance_m = geo.haversine_distance(
         lat,
         lng,
@@ -176,6 +182,7 @@ def _handle_geofence_attendance(request, role, redirect_name):
         gym_settings.gym_longitude,
     )
     allowed_radius = int(gym_settings.allowed_radius_meters)
+    # Reject check-ins outside the configured radius and explain the distance.
     if distance_m > allowed_radius:
         messages.error(
             request,
@@ -224,12 +231,7 @@ def _handle_geofence_attendance(request, role, redirect_name):
     return redirect(redirect_name)
 
 
-# ---------------------------------------------------------------------------
-# Public navigation, login, registration & logout
-# ---------------------------------------------------------------------------
-
-
-# === AUTHENTICATION & REGISTRATION ===
+# --- Public navigation, login, registration, and logout views ---
 # Root URL (/) — sends authenticated users to their dashboard, otherwise member login.
 def home(request):
     if request.user.is_authenticated:
@@ -307,9 +309,7 @@ def logout_view(request):
     return redirect("login_member")
 
 
-# ---------------------------------------------------------------------------
-# Email OTP password recovery
-# ---------------------------------------------------------------------------
+# --- Password-reset email helpers ---
 
 
 def _recovery_email_configuration_is_valid(recipient):
@@ -421,8 +421,8 @@ def _issue_and_send_otp(request, user, role, now):
     return True
 
 
-# === AUTHENTICATION & OTP ===
-# Step 1 (/forgot-password/) — emails a 6-digit hashed OTP via SMTP.
+# --- Password reset and OTP views ---
+# Step 1 (/forgot-password/) sends a hashed six-digit code by email.
 def forgot_password_view(request):
     email = request.POST.get("email", "").strip()
     role = _normalize_reset_role(
@@ -466,6 +466,7 @@ def forgot_password_view(request):
             messages.error(request, "Too many incorrect codes. Please wait before requesting another.")
             return recovery_page(request, "forgot", {"email": email}, role=role)
         remaining = _otp_resend_remaining_seconds(challenge, now)
+        # OTP 60-second resend cooldown check.
         if remaining > 0:
             messages.info(request, _otp_wait_message(remaining))
             return recovery_page(request, "forgot", {"email": email}, role=role)
@@ -478,7 +479,7 @@ def forgot_password_view(request):
     return recovery_page(request, "forgot", {"email": email}, role=role)
 
 
-# Step 2 (/verify-otp/) — checks 6-digit OTP, enforces 60s resend timer, expiry & 5-attempt lockout.
+# Step 2 checks the OTP, resend timer, expiry, and failed-attempt lockout.
 def verify_otp_view(request):
     user_id = request.session.get(PASSWORD_RESET_PENDING_USER_ID_SESSION_KEY)
     role = _normalize_reset_role(request.session.get(PASSWORD_RESET_ROLE_SESSION_KEY))
@@ -507,6 +508,7 @@ def verify_otp_view(request):
         if not _recovery_email_configuration_is_valid(user.email):
             messages.error(request, "Password reset email is not configured. Please contact support.")
             return redirect("verify_otp")
+        # OTP 60-second resend cooldown check.
         if remaining > 0:
             messages.warning(request, _otp_wait_message(remaining))
             return redirect("verify_otp")
@@ -580,7 +582,7 @@ def verify_otp_view(request):
     )
 
 
-# Step 3 (/reset-password/) — saves the new password within the verified window.
+# Step 3 saves the new password during the verified reset window.
 def reset_password_view(request):
     challenge_id = request.session.get(PASSWORD_RESET_SESSION_KEY)
     session_role = _normalize_reset_role(request.session.get(PASSWORD_RESET_ROLE_SESSION_KEY))
@@ -643,12 +645,7 @@ def reset_password_view(request):
     return recovery_page(request, "reset", errors=errors, role=session_role)
 
 
-# ---------------------------------------------------------------------------
-# Member portal
-# ---------------------------------------------------------------------------
-
-
-# === MEMBER PORTAL & PAYMENTS ===
+# --- Member dashboard, profile, payment, and attendance views ---
 # Handles Member GPS check-in/out POST at /dashboard/member/attendance/.
 @role_required("member")
 def member_attendance_view(request):
@@ -728,6 +725,7 @@ def member_dashboard(request):
             values = request.POST.dict()
             plan_id = validators.parse_positive_int_id(request.POST.get("plan_id", ""))
             plan = db.get_plan(plan_id) if plan_id else None
+            # Reject Cash here even if a member crafts a direct POST request.
             method, method_err = validators.validate_member_payment_method(
                 request.POST.get("payment_method", "")
             )
@@ -769,12 +767,7 @@ def member_dashboard(request):
     return member_dashboard_page(request, payload, values, errors)
 
 
-# ---------------------------------------------------------------------------
-# Trainer portal
-# ---------------------------------------------------------------------------
-
-
-# === TRAINER PORTAL ===
+# --- Trainer dashboard, coaching, and attendance views ---
 # Handles Trainer GPS check-in/out POST at /dashboard/trainer/attendance/.
 @role_required("trainer")
 def trainer_attendance_view(request):
@@ -898,13 +891,7 @@ def trainer_dashboard(request):
     return trainer_dashboard_page(request, payload, values, errors)
 
 
-# ---------------------------------------------------------------------------
-# Invoice (owning Member or Admin only)
-# ---------------------------------------------------------------------------
-
-
-# === PAYMENTS & INVOICES ===
-# Handles /dashboard/member/invoice/<payment_id>/ (owning Member or Admin only).
+# --- Payment invoice view (owning Member or Admin only) ---
 def invoice_view(request, payment_id):
     if not request.user.is_authenticated:
         return redirect("login_member")
@@ -917,12 +904,7 @@ def invoice_view(request, payment_id):
     return invoice_page(request, payment, db.get_settings())
 
 
-# ---------------------------------------------------------------------------
-# Admin portal (Dashboard, Payments, Settings, Override Desk, Catalog, Edits)
-# ---------------------------------------------------------------------------
-
-
-# === CUSTOM ADMIN CRUD & OPERATIONS ===
+# --- Admin dashboard and account-management view ---
 # Handles /dashboard/admin/ (KPIs, attendance logs, member/trainer/catalog quick-add & delete).
 @role_required("admin")
 def admin_dashboard(request):
@@ -1004,8 +986,7 @@ def admin_dashboard(request):
     return admin_dashboard_page(request, context, form_errors, form_values)
 
 
-# === PAYMENTS & INVOICES ===
-# Handles /dashboard/admin/payments/ (Admin cash collection & eSewa/Khalti approve/reject queue).
+# --- Admin cash collection and online payment review ---
 @role_required("admin")
 def admin_payments(request):
     today = _today()
@@ -1070,13 +1051,35 @@ def admin_payments(request):
     )
 
 
-# === GYM SETTINGS & GEOFENCE CONFIG ===
+# --- Admin gym and geofence settings ---
 # Handles /dashboard/admin/settings/ (gym name, GPS coordinates, allowed radius, wallet IDs).
 @role_required("admin")
 def admin_settings(request):
     settings_row = db.get_settings()
     values, errors = {}, {}
     if request.method == "POST":
+        # Handle the email form alone so gym settings remain unchanged.
+        if request.POST.get("action") == "update_admin_email":
+            submitted_email = request.POST.get("admin_email", "")
+            values = {"admin_email": submitted_email}
+            email, email_error = validators.validate_admin_recovery_email(
+                submitted_email
+            )
+            if email_error:
+                errors["admin_email"] = email_error
+                messages.error(request, email_error)
+            elif db.user_exists("email", email, exclude_id=request.user.id):
+                email_error = "An account with that email already exists."
+                errors["admin_email"] = email_error
+                messages.error(request, email_error)
+            else:
+                db.update_admin_email(request.user.id, email)
+                messages.success(
+                    request, "Admin recovery email updated successfully."
+                )
+                return redirect("admin_settings")
+            return admin_settings_page(request, settings_row, values, errors)
+
         values = request.POST.dict()
         cleaned, errors = validators.validate_settings_fields(request.POST)
         if not errors:
@@ -1086,7 +1089,7 @@ def admin_settings(request):
     return admin_settings_page(request, settings_row, values, errors)
 
 
-# === GEOFENCE ATTENDANCE (ADMIN OVERRIDE) ===
+# --- Admin manual attendance override ---
 # Admin-only manual check-in/out override desk at /attendance/manage/.
 @role_required("admin")
 def attendance_manage(request):
@@ -1166,7 +1169,7 @@ def attendance_manage(request):
     return attendance_override_page(request, targets, search_query, today)
 
 
-# === CUSTOM ADMIN CRUD ===
+# --- Admin catalog and profile editing ---
 # Catalog landing page at /dashboard/admin/catalog/.
 @role_required("admin")
 def admin_catalog(request):

@@ -21,8 +21,10 @@ from django.utils import timezone
 from gymflow.settings import _load_dotenv
 
 from . import db, geo, validators
+from .middleware import RoleSessionTimeoutMiddleware
 from .views import (
     PASSWORD_RESET_PENDING_USER_ID_SESSION_KEY,
+    PASSWORD_RESET_ROLE_SESSION_KEY,
     PASSWORD_RESET_SESSION_KEY,
 )
 
@@ -370,36 +372,202 @@ class AuthRBACAndSessionTests(IsolatedSQLiteTestCase):
         self.assertRedirects(self.client.get("/dashboard/trainer/"), "/login/trainer/")
         self.assertRedirects(self.client.get("/dashboard/member/"), "/login/member/")
 
-    def test_session_inactivity_timeouts_and_expired_cookie(self):
-        warning = "Session expired due to inactivity. Please log in again."
-        for user, role, dashboard_url, login_url, age in (
-            (self.member_user, "member", "/dashboard/member/", "/login/member/", 1801),
-            (self.trainer_user, "trainer", "/dashboard/trainer/", "/login/trainer/", 3601),
-            (self.admin, "admin", "/dashboard/admin/", "/login/admin/", 1801),
+    def test_admin_can_update_recovery_email_with_validation_and_escaping(self):
+        self._login_as(self.admin, "admin")
+        original_settings = db.get_settings()
+        response = self.client.post(
+            "/dashboard/admin/settings/",
+            {
+                "action": "update_admin_email",
+                "admin_email": "  admin&recovery@gmail.com  ",
+            },
+            follow=True,
+        )
+        self.assertEqual(response.redirect_chain[0][0], "/dashboard/admin/settings/")
+        self.assertContains(response, "Admin recovery email updated successfully.")
+        self.assertContains(response, 'name="action" value="update_admin_email"')
+        self.assertContains(response, 'name="csrfmiddlewaretoken"')
+        self.assertContains(response, "Admin Account Email (Password Recovery)")
+        self.assertContains(
+            response,
+            'id="admin-recovery-email" name="admin_email" type="email" '
+            'value="admin&amp;recovery@gmail.com" required',
+        )
+        self.assertEqual(
+            db.get_user(self.admin.id).email,
+            "admin&recovery@gmail.com",
+        )
+        updated_settings = db.get_settings()
+        self.assertEqual(updated_settings.gym_latitude, original_settings.gym_latitude)
+        self.assertEqual(updated_settings.gym_longitude, original_settings.gym_longitude)
+        self.assertEqual(
+            updated_settings.allowed_radius_meters,
+            original_settings.allowed_radius_meters,
+        )
+        self.assertEqual(updated_settings.esewa_id, original_settings.esewa_id)
+        self.assertEqual(updated_settings.khalti_id, original_settings.khalti_id)
+
+    def test_admin_recovery_email_rejects_invalid_and_duplicate_addresses(self):
+        other_admin_id = db.create_user_profile(
+            {
+                "username": "otheradmin",
+                "first_name": "Other",
+                "last_name": "Admin",
+                "email": "otheradmin@example.test",
+                "password": make_password("OtherAdminPassword123!"),
+            },
+            "admin",
+            {},
+        )
+        other_admin = db.get_user(other_admin_id)
+        for submitted_email, expected_error in (
+            ("", "Admin recovery email is required."),
+            ("not-an-email", "Enter a valid email address."),
+            (self.member_user.email, "An account with that email already exists."),
+            (other_admin.email, "An account with that email already exists."),
+        ):
+            with self.subTest(email=submitted_email):
+                self.client.cookies.clear()
+                self._login_as(self.admin, "admin")
+                original_email = db.get_user(self.admin.id).email
+                response = self.client.post(
+                    "/dashboard/admin/settings/",
+                    {
+                        "action": "update_admin_email",
+                        "admin_email": submitted_email,
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, expected_error)
+                self.assertEqual(db.get_user(self.admin.id).email, original_email)
+
+    def test_member_and_trainer_cannot_update_admin_recovery_email(self):
+        original_email = db.get_user(self.admin.id).email
+        for user, role in (
+            (self.member_user, "member"),
+            (self.trainer_user, "trainer"),
         ):
             with self.subTest(role=role):
+                self.client.cookies.clear()
+                self._login_as(user, role)
+                response = self.client.post(
+                    "/dashboard/admin/settings/",
+                    {
+                        "action": "update_admin_email",
+                        "admin_email": "attacker@gmail.com",
+                    },
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(db.get_user(self.admin.id).email, original_email)
+
+    def test_server_side_inactivity_expiry_warns_all_roles(self):
+        warning = "Session expired due to inactivity. Please log in again."
+        for user, role, dashboard_url, login_url, timeout in (
+            (self.admin, "admin", "/dashboard/admin/", "/login/admin/", settings.SESSION_COOKIE_AGE),
+            (self.member_user, "member", "/dashboard/member/", "/login/member/", settings.SESSION_COOKIE_AGE),
+            (self.trainer_user, "trainer", "/dashboard/trainer/", "/login/trainer/", 3600),
+        ):
+            with self.subTest(role=role):
+                self.client.cookies.clear()
                 self._login_as(user, role)
                 session = self.client.session
-                session["gymflow_last_activity"] = timezone.now().timestamp() - age
+                session["gymflow_last_activity"] = timezone.now().timestamp() - timeout - 1
                 self._save_session(session)
-                resp = self.client.get(dashboard_url, follow=True)
-                self.assertEqual(resp.redirect_chain[0][0], login_url)
-                self.assertContains(resp, warning)
+                redirect_response = self.client.get(dashboard_url)
+                self.assertRedirects(
+                    redirect_response, login_url, fetch_redirect_response=False
+                )
+                expired_cookie = redirect_response.cookies[
+                    RoleSessionTimeoutMiddleware.role_cookie
+                ]
+                self.assertEqual(expired_cookie["max-age"], 0)
+                self.assertContains(self.client.get(login_url), warning)
 
-        # Trainer still active at 30 minutes + 1 second
-        self._login_as(self.trainer_user, "trainer")
-        session = self.client.session
-        session["gymflow_last_activity"] = timezone.now().timestamp() - 1801
-        self._save_session(session)
-        self.assertEqual(self.client.get("/dashboard/trainer/").status_code, 200)
-        self.assertGreaterEqual(self.client.session.get_expiry_age(), 3599)
+    def test_browser_dropped_session_cookie_expiry_warns_for_all_roles_and_routes(self):
+        warning = "Session expired due to inactivity. Please log in again."
+        routes = (
+            "/dashboard/admin/",
+            "/dashboard/member/",
+            "/dashboard/trainer/",
+            "/attendance/manage/",
+        )
+        for role in ("admin", "member", "trainer"):
+            login_url = f"/login/{role}/"
+            for path in routes:
+                with self.subTest(role=role, path=path):
+                    self.client.cookies.clear()
+                    self.client.cookies[RoleSessionTimeoutMiddleware.role_cookie] = role
+                    self.client.cookies.pop(settings.SESSION_COOKIE_NAME, None)
 
-        # Expired session cookie redirects protected route, NOT /register/
-        self.client.cookies.pop(settings.SESSION_COOKIE_NAME, None)
-        self.assertEqual(self.client.get("/register/").status_code, 200)
-        resp = self.client.get("/dashboard/trainer/", follow=True)
-        self.assertEqual(resp.redirect_chain[0][0], "/login/trainer/")
-        self.assertContains(resp, warning)
+                    redirect_response = self.client.get(path)
+                    self.assertRedirects(
+                        redirect_response, login_url, fetch_redirect_response=False
+                    )
+                    expired_cookie = redirect_response.cookies[
+                        RoleSessionTimeoutMiddleware.role_cookie
+                    ]
+                    self.assertEqual(expired_cookie["max-age"], 0)
+
+                    login_response = self.client.get(login_url)
+                    self.assertContains(login_response, warning)
+
+    def test_expiry_role_cookie_attributes_and_longer_lifetime(self):
+        for user, role, timeout in (
+            (self.admin, "admin", settings.SESSION_COOKIE_AGE),
+            (self.member_user, "member", settings.SESSION_COOKIE_AGE),
+            (self.trainer_user, "trainer", 3600),
+        ):
+            with self.subTest(role=role):
+                self.client.cookies.clear()
+                self._login_as(user, role)
+                response = self.client.get(f"/dashboard/{role}/")
+                cookie = response.cookies[RoleSessionTimeoutMiddleware.role_cookie]
+                self.assertEqual(cookie.value, role)
+                self.assertTrue(cookie["httponly"])
+                self.assertEqual(cookie["samesite"], "Lax")
+                self.assertGreater(int(cookie["max-age"]), timeout)
+
+    def test_post_logout_clears_expiry_cookie_without_warning_for_all_roles(self):
+        warning = "Session expired due to inactivity. Please log in again."
+        for user, role in (
+            (self.admin, "admin"),
+            (self.member_user, "member"),
+            (self.trainer_user, "trainer"),
+        ):
+            with self.subTest(role=role):
+                self.client.cookies.clear()
+                self._login_as(user, role)
+                self.client.get(f"/dashboard/{role}/")
+
+                logout_response = self.client.post("/logout/")
+                self.assertRedirects(
+                    logout_response, "/login/member/", fetch_redirect_response=False
+                )
+                expired_cookie = logout_response.cookies[
+                    RoleSessionTimeoutMiddleware.role_cookie
+                ]
+                self.assertEqual(expired_cookie["max-age"], 0)
+                login_response = self.client.get("/login/member/")
+                self.assertNotContains(login_response, warning)
+
+    def test_production_timeout_values_remain_active_for_all_roles(self):
+        for user, role, timeout in (
+            (self.admin, "admin", settings.SESSION_COOKIE_AGE),
+            (self.member_user, "member", settings.SESSION_COOKIE_AGE),
+            (self.trainer_user, "trainer", 3600),
+        ):
+            with self.subTest(role=role):
+                self.client.cookies.clear()
+                self._login_as(user, role)
+                session = self.client.session
+                session["gymflow_last_activity"] = timezone.now().timestamp() - 20
+                self._save_session(session)
+                response = self.client.get(f"/dashboard/{role}/")
+                self.assertEqual(response.status_code, 200)
+                self.assertGreaterEqual(
+                    self.client.session.get_expiry_age(), timeout - 2
+                )
+                self.assertLessEqual(self.client.session.get_expiry_age(), timeout)
 
     def test_registration_duplicates_suggestions_and_age_bounds(self):
         dup = self.client.post("/register/", valid_registration_data(username="MEMBER"))
@@ -962,6 +1130,61 @@ class PasswordResetOTPTests(IsolatedSQLiteTestCase):
     def _verify_code(self, code):
         return self.client.post(reverse("verify_otp"), {"otp": code})
 
+    def test_updated_admin_email_receives_otp_and_completes_password_reset(self):
+        self._login_as(self.admin, "admin")
+        new_email = "new.admin+recovery@gmail.com"
+        update_response = self.client.post(
+            "/dashboard/admin/settings/",
+            {
+                "action": "update_admin_email",
+                "admin_email": new_email.upper(),
+            },
+            follow=True,
+        )
+        self.assertContains(update_response, "Admin recovery email updated successfully.")
+        self.assertEqual(db.get_user(self.admin.id).email, new_email)
+        self.client.post("/logout/")
+
+        with patch("gym.views.secrets.randbelow", return_value=654321):
+            request_response = self.client.post(
+                reverse("forgot_password"),
+                {"email": new_email, "role": "admin"},
+            )
+        self.assertRedirects(
+            request_response,
+            reverse("verify_otp"),
+            fetch_redirect_response=False,
+        )
+        self.assertEqual(mail.outbox[-1].to, [new_email])
+        self.assertEqual(
+            self.client.session[PASSWORD_RESET_PENDING_USER_ID_SESSION_KEY],
+            self.admin.id,
+        )
+
+        verify_page = self.client.get(reverse("verify_otp"))
+        self.assertContains(verify_page, "otp-countdown-text")
+        remaining = re.search(
+            r'data-remaining="([0-9]+)"',
+            verify_page.content.decode(),
+        )
+        self.assertIsNotNone(remaining)
+        self.assertGreaterEqual(int(remaining.group(1)), 1)
+        self.assertLessEqual(int(remaining.group(1)), 60)
+
+        code = self._extract_code()
+        self.assertEqual(code, "654321")
+        self.assertRedirects(self._verify_code(code), reverse("reset_password"))
+        reset_response = self.client.post(
+            reverse("reset_password"),
+            {
+                "new_password": "Violet!Trail94Canyon",
+                "confirm_password": "Violet!Trail94Canyon",
+            },
+        )
+        self.assertRedirects(reset_response, reverse("login_admin"))
+        self.assertIsNotNone(db.authenticate_user("admin", "Violet!Trail94Canyon"))
+        self.assertIsNone(db.authenticate_user("admin", "AdminPassword123!"))
+
     def test_full_otp_reset_flow_and_edge_cases(self):
         # Unregistered email
         self.assertContains(self._request_code("nobody@example.test"), "No account was found")
@@ -1073,9 +1296,13 @@ class PasswordResetOTPTests(IsolatedSQLiteTestCase):
             self.trainer_user.id,
         )
 
-        # Verify OTP page keeps trainer resend link
+        # Verify OTP page omits "Use a different email" and preserves trainer role in session
         verify_page = self.client.get(reverse("verify_otp"))
-        self.assertContains(verify_page, 'href="/forgot-password/?role=trainer"')
+        self.assertNotContains(verify_page, "Use a different email")
+        self.assertEqual(
+            self.client.session[PASSWORD_RESET_ROLE_SESSION_KEY],
+            "trainer",
+        )
 
         code = self._extract_code()
         self.assertRedirects(self._verify_code(code), reverse("reset_password"))

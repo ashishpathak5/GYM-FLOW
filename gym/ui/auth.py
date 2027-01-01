@@ -1,44 +1,72 @@
 """Login, signup, and account-recovery page builders."""
 
-# Viva: all public account and password recovery pages are built here.
+# Public authentication pages are built here without Django templates.
 from django.urls import reverse
 
 from .common import OTP_TIMER_JS, csrf_input, e, form_errors_banner, input_field, page
 
 
-# Login and password recovery.
+# --- Login page heading, links, and form ---
 def login_page(request, role, identifier="", error=""):
     role_title = role.title()
-    tabs = "".join(
-        f'<a class="role-tab{" active" if r == role else ""}" href="{e(reverse("login_" + r))}">'
-        f"{r.title()}</a>"
-        for r in ("member", "trainer", "admin")
-    )
-    error_html = f'<div class="alert alert-danger mb-2">{e(error)}</div>' if error else ""
-    register_link = '<a href="/register/">Create member account</a>' if role == "member" else '<a href="/login/member/">Member sign in</a>'
+    login_heading = f"{role_title} sign in"
+    login_subtitle = "Sign in with your username or registered email."
+    sign_in_label = "Sign in"
+
+    role_tabs = []
+    for tab_role in ("member", "trainer", "admin"):
+        if tab_role == role:
+            active_class = " active"
+        else:
+            active_class = ""
+        tab_url = e(reverse("login_" + tab_role))
+        role_tabs.append(
+            f'<a class="role-tab{active_class}" href="{tab_url}">'
+            f"{tab_role.title()}</a>"
+        )
+    tabs = "".join(role_tabs)
+    if error:
+        error_html = f'<div class="alert alert-danger mb-2">{e(error)}</div>'
+    else:
+        error_html = ""
+
+    if role == "member":
+        register_link = '<a href="/register/">Create member account</a>'
+    else:
+        register_link = '<a href="/login/member/">Member sign in</a>'
+
     content = (
         '<div class="auth-center"><section class="card card-lg auth-card">'
         f'<div class="role-tabs">{tabs}</div>'
         '<p class="eyebrow">Gym Flow access</p>'
-        f'<h1 class="page-title">{e(role_title)} sign in</h1>'
-        '<p class="subtitle mb-3">Sign in with your username or registered email.</p>'
+        f'<h1 class="page-title">{e(login_heading)}</h1>'
+        f'<p class="subtitle mb-3">{e(login_subtitle)}</p>'
         f'{error_html}<form method="post" action="{e(reverse("login_" + role))}">'
         f"{csrf_input(request)}"
         + input_field("identifier", "Username or email", identifier, attrs='autocomplete="username" required')
         + input_field("password", "Password", input_type="password", attrs='autocomplete="current-password" required')
-        + '<button class="btn btn-primary btn-lg btn-block" type="submit">Sign in</button></form>'
+        + f'<button class="btn btn-primary btn-lg btn-block" type="submit">{e(sign_in_label)}</button></form>'
         + f'<div class="row-between mt-3 small"><a href="/forgot-password/?role={e(role)}">Forgot password?</a>{register_link}</div>'
         + "</section></div>"
     )
     return page(request, f"{role_title} sign in", content)
 
+# --- Password recovery and OTP countdown page ---
 def recovery_page(request, mode, values=None, errors=None, email="", role=None, remaining_seconds=0):
     values, errors = values or {}, errors or {}
-    valid_role = role if role in {"member", "trainer", "admin"} else None
-    login_href = reverse(f"login_{valid_role}") if valid_role else reverse("login_member")
-    forgot_href = f"/forgot-password/?role={e(valid_role)}" if valid_role else "/forgot-password/"
-    hidden_role = f'<input type="hidden" name="role" value="{e(valid_role)}">' if valid_role else ""
+    if role in {"member", "trainer", "admin"}:
+        valid_role = role
+    else:
+        valid_role = None
+
+    if valid_role:
+        login_href = reverse(f"login_{valid_role}")
+        hidden_role = f'<input type="hidden" name="role" value="{e(valid_role)}">'
+    else:
+        login_href = reverse("login_member")
+        hidden_role = ""
     extra_js = ""
+    # Keep each recovery mode's title, instructions, and action together.
     if mode == "forgot":
         title, heading, intro, action, button = (
             "Forgot password",
@@ -52,6 +80,7 @@ def recovery_page(request, mode, values=None, errors=None, email="", role=None, 
             errors.get("email", ""), 'autocomplete="email" required',
         )
         extra = f'<p class="text-center small mt-3 mb-0"><a href="{e(login_href)}">Back to sign in</a></p>'
+    # --- Verify OTP 60-second countdown timer ---
     elif mode == "verify":
         title, heading, intro, action, button = (
             "Verify reset code",
@@ -92,7 +121,6 @@ def recovery_page(request, mode, values=None, errors=None, email="", role=None, 
             f'<form method="post" action="{e(reverse("verify_otp"))}" class="mt-2">{csrf_input(request)}'
             '<input type="hidden" name="action" value="resend">'
             f'{resend_btn}</form>'
-            f'<p class="text-center small mt-3 mb-0"><a href="{forgot_href}">Use a different email</a></p>'
         )
         extra_js = OTP_TIMER_JS
     else:
@@ -125,7 +153,7 @@ def recovery_page(request, mode, values=None, errors=None, email="", role=None, 
     return page(request, title, content, extra_body_end=extra_js)
 
 
-# Member account registration.
+# --- Member registration page ---
 def registration_page(request, values=None, errors=None, suggestions=()):
     values, errors = values or {}, errors or {}
     definitions = [

@@ -35,7 +35,7 @@ _DATETIME_FIELDS = (
 )
 
 
-# === CONNECTION & SCHEMA MANAGEMENT ===
+# --- SQLite connection and schema management ---
 def _db_path():
     return str(settings.DATABASES["default"]["NAME"])
 
@@ -293,9 +293,7 @@ def init_db():
     _INITIALIZED_PATHS.add(_db_path())
 
 
-# ---------------------------------------------------------------------------
-# Serialization and lightweight record classes
-# ---------------------------------------------------------------------------
+# --- Serialization and lightweight record classes ---
 
 
 def _value(val):
@@ -425,6 +423,7 @@ def _record(row, cls=SimpleNamespace):
     return record
 
 
+# These helpers bind values separately from query text to prevent SQL injection.
 def _one(sql, params=(), cls=SimpleNamespace):
     with connection() as conn:
         row = conn.execute(sql, tuple(_value(v) for v in params)).fetchone()
@@ -459,9 +458,7 @@ def _build_user(uid, username, first_name="", last_name="", email="", password="
     )
 
 
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
+# --- Gym settings ---
 
 
 def get_settings():
@@ -490,9 +487,7 @@ def update_settings(values, now):
     )
 
 
-# ---------------------------------------------------------------------------
-# Users, authentication, and roles
-# ---------------------------------------------------------------------------
+# --- Users, authentication, and roles ---
 
 
 def get_user(user_id):
@@ -515,10 +510,6 @@ def get_user(user_id):
         member.user = user
         user.member_profile = member
     return user
-
-
-def get_admin_profile_by_user_id(user_id):
-    return _one("SELECT id, user_id FROM gym_adminprofile WHERE user_id = ?", (user_id,))
 
 
 def authenticate_user(identifier, raw_password):
@@ -571,6 +562,7 @@ def has_member_profile(user_id):
 def user_exists(field, value, exclude_id=None):
     if field not in {"username", "email"}:
         raise ValueError("Unsupported unique user field.")
+    # The column name comes from this allowlist; user values stay parameterized.
     sql = f"SELECT 1 FROM auth_user WHERE {field} = ? COLLATE NOCASE"
     params = [value]
     if exclude_id is not None:
@@ -617,6 +609,14 @@ def update_last_login(user_id, last_login):
 
 def update_user_password(user_id, encoded_password):
     return _execute("UPDATE auth_user SET password = ? WHERE id = ?", (encoded_password, user_id))
+
+
+# Update only the signed-in Admin's email using bound SQL parameters.
+def update_admin_email(user_id, email):
+    return _execute(
+        "UPDATE auth_user SET email = ? WHERE id = ?",
+        (email, user_id),
+    )
 
 
 def create_user_profile(user_data, role, profile_data):
@@ -704,9 +704,7 @@ def admin_delete_user(profile_id, role):
     return True
 
 
-# ---------------------------------------------------------------------------
-# Profiles (Member & Trainer)
-# ---------------------------------------------------------------------------
+# --- Member and Trainer profiles ---
 
 
 def _fetch_profile(kind, where_sql, params, attach_user=True):
@@ -965,9 +963,7 @@ def get_record_by_id(table, object_id):
     return _one(f"SELECT * FROM {table} WHERE id = ?", (object_id,))
 
 
-# ---------------------------------------------------------------------------
-# Catalog (Plans, Exercises, Equipment)
-# ---------------------------------------------------------------------------
+# --- Plans, exercises, and equipment catalog ---
 
 
 _CATALOG_META = {
@@ -1048,9 +1044,7 @@ def catalog_delete(kind, object_id):
     return _execute(f"DELETE FROM {table} WHERE id = ?", (object_id,))[1]
 
 
-# ---------------------------------------------------------------------------
-# Payments & Invoices
-# ---------------------------------------------------------------------------
+# --- Payments and invoices ---
 
 
 def transaction_ref_exists(ref):
@@ -1060,17 +1054,6 @@ def transaction_ref_exists(ref):
         "SELECT 1 AS found FROM gym_payment WHERE transaction_ref = ? COLLATE NOCASE LIMIT 1",
         (ref.strip(),),
     ) is not None
-
-
-def active_subscription(member_id, today):
-    return _one(
-        "SELECT p.*, pl.name AS plan_name, pl.duration_days, pl.price AS plan_price "
-        "FROM gym_payment p JOIN gym_membershipplan pl ON pl.id = p.plan_id "
-        "WHERE p.member_id = ? AND p.status = 'approved' AND p.is_active = 1 "
-        "AND p.expiry_date >= ? ORDER BY p.expiry_date DESC, p.id DESC LIMIT 1",
-        (member_id, today),
-        PaymentRecord,
-    )
 
 
 def active_membership_exists(user_id, today):
@@ -1321,9 +1304,7 @@ def payment_invoice_for_user(payment_id, user, role):
     return None
 
 
-# ---------------------------------------------------------------------------
-# Trainer requests, exercises, and diet notes
-# ---------------------------------------------------------------------------
+# --- Trainer requests, exercises, and diet notes ---
 
 
 def save_member_trainer_request(member, trainer_id, exercise_ids, now):
@@ -1552,9 +1533,7 @@ def assigned_members_for_trainer(trainer_id, today):
     return result
 
 
-# ---------------------------------------------------------------------------
-# Attendance (Geofence GPS & Admin Override)
-# ---------------------------------------------------------------------------
+# --- GPS attendance and Admin overrides ---
 
 
 def check_in_session(user_id, today, now_time, latitude=None, longitude=None,
@@ -1673,6 +1652,7 @@ def attendance_targets(today, query=""):
     params = [today]
     filter_sql = ""
     if query:
+        # Escape LIKE wildcards, then bind the search text as a SQL parameter.
         escaped_query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         like = f"%{escaped_query}%"
         filter_sql = (
@@ -1744,9 +1724,7 @@ def attendance_targets(today, query=""):
     return targets
 
 
-# ---------------------------------------------------------------------------
-# Password reset OTP challenge
-# ---------------------------------------------------------------------------
+# --- Password-reset OTP challenge ---
 
 
 def get_password_challenge(user_id):
@@ -1829,9 +1807,7 @@ def consume_verified_password_reset(challenge_id, user_id, encoded_password, now
         return True
 
 
-# ---------------------------------------------------------------------------
-# Dashboard payload builders
-# ---------------------------------------------------------------------------
+# --- Member, Trainer, and Admin dashboard data ---
 
 
 def member_dashboard_payload(user_id, today):

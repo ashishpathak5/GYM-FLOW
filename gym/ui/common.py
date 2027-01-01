@@ -1,6 +1,6 @@
 """Shared escaped HTML layout and reusable UI components."""
 
-# Viva: shared layout, CSRF, escaping, and form/table helpers live here.
+# Shared layout, CSRF, escaping, and reusable form helpers.
 from html import escape
 
 from django.contrib import messages
@@ -11,8 +11,10 @@ from django.urls import reverse
 from .. import db, validators
 
 
+# --- Browser helpers for GPS forms and the 60-second OTP countdown ---
 STYLESHEET_URL = "/static/css/style.css"
 
+# If GPS permission is denied, the form shows the message in this callback.
 GEOFENCE_JS = (
     "<script>"
     "(function(){"
@@ -86,9 +88,11 @@ OTP_TIMER_JS = (
     "</script>"
 )
 
-# Escaping, CSRF, and reusable form/table markup.
+# --- Escaping, CSRF tokens, and common form controls ---
 def e(value):
-    return escape("" if value is None else str(value), quote=True)
+    if value is None:
+        value = ""
+    return escape(str(value), quote=True)
 
 def csrf_input(request):
     return f'<input type="hidden" name="csrfmiddlewaretoken" value="{e(get_token(request))}">'
@@ -97,8 +101,15 @@ def badge(text, variant="secondary"):
     return f'<span class="badge badge-{e(variant)}">{e(text)}</span>'
 
 def stat_card(label, value, hint="", small_value=False):
-    value_cls = "stat-value stat-value-sm" if small_value else "stat-value"
-    hint_html = f'<div class="small muted">{e(hint)}</div>' if hint else ""
+    if small_value:
+        value_cls = "stat-value stat-value-sm"
+    else:
+        value_cls = "stat-value"
+
+    if hint:
+        hint_html = f'<div class="small muted">{e(hint)}</div>'
+    else:
+        hint_html = ""
     return (
         f'<article class="card stat-card">'
         f'<div class="stat-label">{e(label)}</div>'
@@ -109,9 +120,20 @@ def stat_card(label, value, hint="", small_value=False):
 def input_field(name, label, value="", input_type="text", error="", attrs="", id_prefix="id"):
     safe_name = e(name)
     input_id = e(f"{id_prefix}_{name}")
-    safe_attrs = f" {attrs}" if attrs else ""
-    value_attr = "" if input_type == "password" else f' value="{e(value)}"'
-    error_html = f'<div class="field-error">{e(error)}</div>' if error else ""
+    if attrs:
+        safe_attrs = f" {attrs}"
+    else:
+        safe_attrs = ""
+
+    if input_type == "password":
+        value_attr = ""
+    else:
+        value_attr = f' value="{e(value)}"'
+
+    if error:
+        error_html = f'<div class="field-error">{e(error)}</div>'
+    else:
+        error_html = ""
     return (
         f'<div class="field"><label class="form-label" for="{input_id}">{e(label)}</label>'
         f'<input class="form-control" id="{input_id}" name="{safe_name}" '
@@ -120,7 +142,10 @@ def input_field(name, label, value="", input_type="text", error="", attrs="", id
 
 def textarea_field(name, label, value="", error="", rows=3, id_prefix="id"):
     input_id = e(f"{id_prefix}_{name}")
-    error_html = f'<div class="field-error">{e(error)}</div>' if error else ""
+    if error:
+        error_html = f'<div class="field-error">{e(error)}</div>'
+    else:
+        error_html = ""
     return (
         f'<div class="field"><label class="form-label" for="{input_id}">{e(label)}</label>'
         f'<textarea class="form-control" id="{input_id}" name="{e(name)}" '
@@ -129,13 +154,26 @@ def textarea_field(name, label, value="", error="", rows=3, id_prefix="id"):
 
 def select_field(name, label, options, selected="", error="", required=False, id_prefix="id"):
     input_id = e(f"{id_prefix}_{name}")
-    choices = "".join(
-        f'<option value="{e(val)}"{" selected" if str(val) == str(selected) else ""}>'
-        f"{e(text)}</option>"
-        for val, text in options
-    )
-    required_attr = " required" if required else ""
-    error_html = f'<div class="field-error">{e(error)}</div>' if error else ""
+    option_rows = []
+    for value, text in options:
+        if str(value) == str(selected):
+            selected_attr = " selected"
+        else:
+            selected_attr = ""
+        option_rows.append(
+            f'<option value="{e(value)}"{selected_attr}>{e(text)}</option>'
+        )
+    choices = "".join(option_rows)
+
+    if required:
+        required_attr = " required"
+    else:
+        required_attr = ""
+
+    if error:
+        error_html = f'<div class="field-error">{e(error)}</div>'
+    else:
+        error_html = ""
     return (
         f'<div class="field"><label class="form-label" for="{input_id}">{e(label)}</label>'
         f'<select class="form-select" id="{input_id}" name="{e(name)}"{required_attr}>'
@@ -143,9 +181,15 @@ def select_field(name, label, options, selected="", error="", required=False, id
     )
 
 def checkbox_card(name, value, label, subtitle="", checked=False, element_id=None):
-    checked_attr = " checked" if checked else ""
+    if checked:
+        checked_attr = " checked"
+    else:
+        checked_attr = ""
     input_id = e(element_id or f"{name}-{value}")
-    subtitle_html = f'<span class="small muted"> — {e(subtitle)}</span>' if subtitle else ""
+    if subtitle:
+        subtitle_html = f'<span class="small muted"> — {e(subtitle)}</span>'
+    else:
+        subtitle_html = ""
     return (
         f'<label class="checkbox-card" for="{input_id}">'
         f'<input type="checkbox" name="{e(name)}" value="{e(value)}" '
@@ -154,7 +198,10 @@ def checkbox_card(name, value, label, subtitle="", checked=False, element_id=Non
     )
 
 def delete_form(request, action, id_field, object_id, label="Delete", url=""):
-    action_attr = f' action="{e(url)}"' if url else ""
+    if url:
+        action_attr = f' action="{e(url)}"'
+    else:
+        action_attr = ""
     return (
         f'<form method="post"{action_attr} class="inline-form">{csrf_input(request)}'
         f'<input type="hidden" name="action" value="{e(action)}">'
@@ -169,10 +216,13 @@ def form_errors_banner(errors):
     )
 
 def table_html(headers, rows_html, empty_message="No records found."):
-    head = "".join(
-        f'<th class="{e(cls)}">{e(text)}</th>' if cls else f"<th>{e(text)}</th>"
-        for text, cls in headers
-    )
+    headings = []
+    for text, css_class in headers:
+        if css_class:
+            headings.append(f'<th class="{e(css_class)}">{e(text)}</th>')
+        else:
+            headings.append(f"<th>{e(text)}</th>")
+    head = "".join(headings)
     body = (
         "".join(rows_html)
         if rows_html
@@ -180,6 +230,7 @@ def table_html(headers, rows_html, empty_message="No records found."):
     )
     return f'<div class="table-wrap"><table class="table"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
+# --- Payment, BMI, and attendance display blocks ---
 def _payment_status_badge(status):
     mapping = {
         "approved": ("Approved", "success"),
@@ -203,14 +254,21 @@ def _format_distance(distance_m):
 def _attendance_list(records, empty_text):
     rows = []
     for record in records:
-        end = record.check_out_time.strftime("%H:%M") if record.check_out_time else "now"
+        if record.check_out_time:
+            end = record.check_out_time.strftime("%H:%M")
+        else:
+            end = "now"
+
         dist_parts = []
         if getattr(record, "check_in_distance_m", None) is not None:
             dist_parts.append(f"in: {_format_distance(record.check_in_distance_m)}")
         if getattr(record, "check_out_distance_m", None) is not None:
             dist_parts.append(f"out: {_format_distance(record.check_out_distance_m)}")
         dist_text = " · ".join(dist_parts)
-        method_variant = "info" if getattr(record, "verification_method", "gps") == "gps" else "warning"
+        if getattr(record, "verification_method", "gps") == "gps":
+            method_variant = "info"
+        else:
+            method_variant = "warning"
         meta = f'{e(record.get_status_display())}'
         if dist_text:
             meta += f" · {e(dist_text)}"
@@ -224,12 +282,22 @@ def _attendance_list(records, empty_text):
     return f'<ul class="list-clean">{inner}</ul>'
 
 
-# Shared GPS attendance widget.
+# --- Shared geofence attendance card ---
 def _geofence_attendance_card(request, action_url, current_session, records, gym_settings, can_check_in=True, blocked_reason=""):
-    gym_name = gym_settings.gym_name if gym_settings else "Gym Flow"
-    radius = gym_settings.allowed_radius_meters if gym_settings else 150
+    if gym_settings:
+        gym_name = gym_settings.gym_name
+        radius = gym_settings.allowed_radius_meters
+    else:
+        gym_name = "Gym Flow"
+        radius = 150
+
     if current_session:
-        dist_suffix = f" ({_format_distance(current_session.check_in_distance_m)} from gym)" if current_session.check_in_distance_m is not None else ""
+        if current_session.check_in_distance_m is not None:
+            dist_suffix = (
+                f" ({_format_distance(current_session.check_in_distance_m)} from gym)"
+            )
+        else:
+            dist_suffix = ""
         status_html = (
             f'<div class="alert alert-success mb-2"><strong>Checked in</strong> since '
             f'{e(current_session.check_in_time.strftime("%H:%M"))}{e(dist_suffix)}.</div>'
@@ -268,10 +336,13 @@ def _geofence_attendance_card(request, action_url, current_session, records, gym
     )
 
 
-# Role navigation, flash messages, and the shared page shell.
+# --- Sidebar navigation links ---
 def _sidebar(request, active_nav=""):
     role = db.user_role(request.user)
-    pending_pay_count = db.pending_payment_count() if role == "admin" else 0
+    if role == "admin":
+        pending_pay_count = db.pending_payment_count()
+    else:
+        pending_pay_count = 0
     if role == "admin":
         items = [
             ("admin_dashboard", "", "OV", "Overview", "overview", 0),
@@ -299,8 +370,16 @@ def _sidebar(request, active_nav=""):
         ]
     links = []
     for name, anchor, code, label, key, count in items:
-        active_cls = " active" if active_nav and key == active_nav else ""
-        count_html = f'<span class="sidebar-badge">{count}</span>' if count > 0 else ""
+        if active_nav and key == active_nav:
+            active_cls = " active"
+        else:
+            active_cls = ""
+
+        if count > 0:
+            count_html = f'<span class="sidebar-badge">{count}</span>'
+        else:
+            count_html = ""
+
         links.append(
             f'<a class="sidebar-link{active_cls}" href="{e(reverse(name))}{e(anchor)}">'
             f'<span class="sidebar-link-main"><span class="sidebar-symbol">{code}</span>'
@@ -321,14 +400,23 @@ def _sidebar(request, active_nav=""):
         "</form></div></aside>"
     )
 
+# --- Flash message banners ---
 def _messages_html(request):
     items = []
     for msg in messages.get_messages(request):
         tag = msg.tags
-        css = "danger" if tag == "error" else (tag if tag in {"success", "warning", "info"} else "info")
+        if tag == "error":
+            css = "danger"
+        elif tag in {"success", "warning", "info"}:
+            css = tag
+        else:
+            css = "info"
         items.append(f'<div class="alert alert-{css}">{e(msg)}</div>')
-    return f'<div class="alerts" aria-live="polite">{"".join(items)}</div>' if items else ""
+    if not items:
+        return ""
+    return f'<div class="alerts" aria-live="polite">{"".join(items)}</div>'
 
+# --- Authenticated and public page shells ---
 def page(request, title, content, active_nav="", extra_body_end=""):
     if request.user.is_authenticated:
         role = db.user_role(request.user)

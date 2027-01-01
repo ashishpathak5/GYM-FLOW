@@ -1,27 +1,35 @@
 /* Gym Flow — Self-contained stylesheet (no external CDN required) */
 
 :root {
+  /* Page background color */
   --bg: #f4f6fa;
+  /* Main card and input surfaces */
   --surface: #ffffff;
   --surface-soft: #f8fafc;
   --border: #e2e8f0;
   --ink: #0f172a;
   --muted: #64748b;
+  /* Primary button and link colors */
   --primary: #4f46e5;
   --primary-dark: #4338ca;
   --primary-soft: #eef2ff;
+  /* Sidebar background and hover colors */
   --sidebar: #0f172a;
   --sidebar-hover: rgba(255, 255, 255, 0.08);
   --sidebar-muted: #94a3b8;
+  /* Success badge colors */
   --success: #059669;
   --success-soft: #ecfdf5;
   --success-ink: #065f46;
+  /* Warning badge colors */
   --warning: #d97706;
   --warning-soft: #fffbeb;
   --warning-ink: #92400e;
+  /* Warning / danger badge colors */
   --danger: #dc2626;
   --danger-soft: #fef2f2;
   --danger-ink: #991b1b;
+  /* Information badge colors */
   --info: #0284c7;
   --info-soft: #f0f9ff;
   --info-ink: #075985;

@@ -10,11 +10,25 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
 # === CORE VALIDATION CONSTANTS & ID PARSING ===
+# Nepali phone validation rule (must start with 97 or 98, 10 digits).
 NEPALI_PHONE_ERROR = (
     "Enter a valid Nepali mobile number (10 digits starting with 97 or 98)."
 )
-_NEPALI_PHONE_RE = re.compile(r"^(?:97|98)[0-9]{8}$")  # Change Nepali mobile prefix/digit rule (e.g. add 96) here.
+_NEPALI_PHONE_RE = re.compile(r"^(?:97|98)[0-9]{8}$")
 _TXN_REF_RE = re.compile(r"^[A-Za-z0-9._:/-]+$")
+
+# Member registration age limits (minimum 15, maximum 100 years).
+MEMBER_MIN_AGE = 15
+MEMBER_MAX_AGE = 100
+
+# BMI category thresholds and labels (Underweight, Normal, Overweight, Obese).
+BMI_UNDERWEIGHT_MAX = 18.5
+BMI_NORMAL_MAX = 25.0
+BMI_OVERWEIGHT_MAX = 30.0
+BMI_UNDERWEIGHT_LABEL = "Underweight"
+BMI_NORMAL_LABEL = "Normal"
+BMI_OVERWEIGHT_LABEL = "Overweight"
+BMI_OBESE_LABEL = "Obese"
 
 
 # Safely parses positive integer IDs submitted from forms/query params.
@@ -34,11 +48,15 @@ def validate_nepali_phone(raw_value):
     text = str(raw_value or "").strip()
     if not text:
         return None, NEPALI_PHONE_ERROR
+    # Remove spaces and hyphens before checking the number.
     cleaned = text.replace(" ", "").replace("-", "")
     if cleaned.startswith("+977"):
+        # Strip the international prefix when it is written with a plus sign.
         cleaned = cleaned[4:]
     elif cleaned.startswith("977") and len(cleaned) == 13:
+        # Strip the same prefix when it is written without a plus sign.
         cleaned = cleaned[3:]
+    # Accept only ten digits beginning with the configured Nepali prefixes.
     if not _NEPALI_PHONE_RE.fullmatch(cleaned):
         return None, NEPALI_PHONE_ERROR
     return cleaned, None
@@ -56,6 +74,16 @@ def validate_email_address(raw_value):
     except ValidationError:
         return False
     return True
+
+
+def validate_admin_recovery_email(raw_value):
+    """Normalize and validate the email used for Admin password recovery."""
+    email = str(raw_value or "").strip().lower()
+    if not email:
+        return None, "Admin recovery email is required."
+    if not validate_email_address(email):
+        return None, "Enter a valid email address."
+    return email, None
 
 
 _PASSWORD_FIELD_LABELS = {
@@ -102,14 +130,17 @@ def validate_member_dob(raw_value, today):
     text = str(raw_value or "").strip()
     if not text:
         return None, "This field is required."
+    # Parse the submitted ISO date before checking its age.
     try:
         parsed = date.fromisoformat(text)
     except ValueError:
-        return None, "Enter a valid date of birth for a member aged 14 through 100."
+        return None, "Enter a valid date of birth for a member aged 15 through 100."
+    # Reject birthdays that have not happened yet.
     if parsed > today:
         return None, "Date of birth cannot be in the future."
+    # Subtract one when this year's birthday has not happened yet.
     age = today.year - parsed.year - ((today.month, today.day) < (parsed.month, parsed.day))
-    if not 15 <= age <= 100:  # Change DOB min/max age limits here (also update the error text below and line 75).
+    if not MEMBER_MIN_AGE <= age <= MEMBER_MAX_AGE:
         return None, "Members must be between 15 and 100 years old."
     return parsed, None
 
@@ -405,12 +436,15 @@ def calculate_bmi(height_cm, weight_kg):
         return None, "Unknown", "secondary"
     if h_cm <= 0 or w_kg <= 0:
         return None, "Unknown", "secondary"
+    # Convert centimeters to meters before calculating BMI in kg/m².
     height_m = h_cm / 100.0
+    # Divide weight by squared height and round the result to one decimal place.
     bmi = round(w_kg / (height_m * height_m), 1)
-    if bmi < 18.5:
-        return bmi, "Underweight", "info"
-    if bmi < 25.0:
-        return bmi, "Normal", "success"
-    if bmi < 30.0:
-        return bmi, "Overweight", "warning"
-    return bmi, "Obese", "danger"
+    # Return the matching category label and UI color.
+    if bmi < BMI_UNDERWEIGHT_MAX:
+        return bmi, BMI_UNDERWEIGHT_LABEL, "info"
+    if bmi < BMI_NORMAL_MAX:
+        return bmi, BMI_NORMAL_LABEL, "success"
+    if bmi < BMI_OVERWEIGHT_MAX:
+        return bmi, BMI_OVERWEIGHT_LABEL, "warning"
+    return bmi, BMI_OBESE_LABEL, "danger"

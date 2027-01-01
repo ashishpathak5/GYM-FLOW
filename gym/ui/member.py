@@ -1,6 +1,6 @@
 """Member dashboard, membership, payment, and attendance pages."""
 
-# Viva: member-facing profile, billing, coaching, and GPS UI lives here.
+# Member-facing profile, billing, coaching, and GPS pages.
 from datetime import timedelta
 
 from django.urls import reverse
@@ -24,7 +24,7 @@ from .common import (
 
 
 
-# Dashboard, membership, profile, coaching, and GPS attendance.
+# --- Member dashboard and 7-day expiry warning banner ---
 def member_dashboard_page(request, data, values=None, errors=None):
     values, errors = values or {}, errors or {}
     member = data["member"]
@@ -33,15 +33,23 @@ def member_dashboard_page(request, data, values=None, errors=None):
     gym_settings = data["gym_settings"]
     today = data["today"]
 
-    # Auto BMI & health category
-    bmi_val, bmi_cat, bmi_variant = validators.calculate_bmi(member.height, member.weight)
-    bmi_card_value = f"{bmi_val} ({bmi_cat})" if bmi_val is not None else "N/A"
+    # Calculate the BMI value and category shown on the dashboard.
+    bmi_val, bmi_cat, _ = validators.calculate_bmi(member.height, member.weight)
+    if bmi_val is not None:
+        bmi_card_value = f"{bmi_val} ({bmi_cat})"
+    else:
+        bmi_card_value = "N/A"
 
-    # Expiry / inactive banners (7-day warning or already expired)
+    # Show a renewal reminder during the final seven days of a membership.
     banners = []
     if current and current.expiry_date <= today + timedelta(days=7):  # Change expiry warning banner window (days) here.
         days_left = (current.expiry_date - today).days
-        when = "today" if days_left == 0 else f"in {days_left} day{'' if days_left == 1 else 's'}"
+        if days_left == 0:
+            when = "today"
+        elif days_left == 1:
+            when = "in 1 day"
+        else:
+            when = f"in {days_left} days"
         banners.append(
             f'<div class="alert alert-warning"><strong>Renewal reminder:</strong> '
             f'Your {e(current.plan.name)} membership expires {e(when)} ({e(current.expiry_date)}). '
@@ -54,7 +62,7 @@ def member_dashboard_page(request, data, values=None, errors=None):
             "Trainer requests and GPS attendance are locked until a new payment is approved.</div>"
         )
 
-    # Selected exercises preservation on validation failure
+    # Keep selected exercises visible if another field fails validation.
     raw_selected = values.get("exercises")
     if isinstance(raw_selected, (list, tuple, set)):
         selected_exercise_ids = {str(x) for x in raw_selected}
@@ -90,7 +98,7 @@ def member_dashboard_page(request, data, values=None, errors=None):
             '<button class="btn btn-outline btn-sm" type="submit">Cancel pending request</button></form>'
         )
 
-    # Online payment form (eSewa & Khalti ONLY — no Cash option)
+    # Members can submit eSewa or Khalti payments; cash is handled by Admin.
     esewa_id = gym_settings.esewa_id or "Not configured — contact Admin"
     khalti_id = gym_settings.khalti_id or "Not configured — contact Admin"
     plan_options = [("", "Select a membership plan")]
@@ -121,18 +129,25 @@ def member_dashboard_page(request, data, values=None, errors=None):
         "Pay at the gym desk and the Admin will activate your membership immediately.</p>"
     )
 
-    current_plan_html = (
-        f'<div class="subcard mb-2"><div class="row-between"><strong>{e(current.plan.name)}</strong>'
-        f'{badge("Active", "success")}</div>'
-        f'<div class="small muted mt-1">NPR {e(current.amount)} · Valid through {e(current.expiry_date)}</div>'
-        f'<a class="btn btn-outline-primary btn-sm mt-2" href="{e(reverse("invoice", args=[current.pk]))}">View current invoice</a></div>'
-        if current
-        else '<div class="subcard muted mb-2">No active approved membership yet.</div>'
-    )
+    # Prepare the active membership summary or its empty state.
+    if current:
+        current_plan_html = (
+            f'<div class="subcard mb-2"><div class="row-between"><strong>{e(current.plan.name)}</strong>'
+            f'{badge("Active", "success")}</div>'
+            f'<div class="small muted mt-1">NPR {e(current.amount)} · Valid through {e(current.expiry_date)}</div>'
+            f'<a class="btn btn-outline-primary btn-sm mt-2" href="{e(reverse("invoice", args=[current.pk]))}">View current invoice</a></div>'
+        )
+    else:
+        current_plan_html = (
+            '<div class="subcard muted mb-2">No active approved membership yet.</div>'
+        )
 
     payment_rows = []
     for pay in data["payments"]:
-        remarks_div = f'<div class="small muted">{e(pay.remarks)}</div>' if pay.remarks else ""
+        if pay.remarks:
+            remarks_div = f'<div class="small muted">{e(pay.remarks)}</div>'
+        else:
+            remarks_div = ""
         payment_rows.append(
             f'<tr><td>{e(pay.paid_date)}</td><td>{e(pay.plan.name)}</td>'
             f'<td class="nowrap">NPR {e(pay.amount)}</td><td>{e(pay.payment_method)}</td>'
@@ -159,7 +174,13 @@ def member_dashboard_page(request, data, values=None, errors=None):
         input_field("weight", "Weight (kg)", values.get("weight", member.weight), "number", errors.get("weight", ""), 'min="30" max="400" step="0.01" required', id_prefix="prof"),
     ])
 
-    account_open = " open" if any(k in errors for k in ("phone", "dob", "height", "weight", "old_password", "new_password1", "new_password2")) else ""
+    account_fields = (
+        "phone", "dob", "height", "weight",
+        "old_password", "new_password1", "new_password2",
+    )
+    account_open = ""
+    if any(field in errors for field in account_fields):
+        account_open = " open"
     attendance_card = _geofence_attendance_card(
         request,
         reverse("member_attendance"),
@@ -171,21 +192,46 @@ def member_dashboard_page(request, data, values=None, errors=None):
     )
 
     current_att = data["current_attendance"]
-    att_card_value = "Inside gym" if current_att else "Checked out"
-    att_card_hint = f'Since {current_att.check_in_time.strftime("%H:%M")}' if current_att else "GPS geofence ready"
-    exercise_err = f'<div class="field-error">{e(errors["exercises"])}</div>' if errors.get("exercises") else ""
+    if current_att:
+        att_card_value = "Inside gym"
+        att_card_hint = f'Since {current_att.check_in_time.strftime("%H:%M")}'
+    else:
+        att_card_value = "Checked out"
+        att_card_hint = "GPS geofence ready"
+
+    if errors.get("exercises"):
+        exercise_err = f'<div class="field-error">{e(errors["exercises"])}</div>'
+    else:
+        exercise_err = ""
+
+    if current:
+        membership_label = "Membership active"
+        membership_variant = "success"
+        membership_plan = current.plan.name
+        membership_hint = f"Expires {current.expiry_date}"
+    else:
+        membership_label = "No active membership"
+        membership_variant = "secondary"
+        membership_plan = "Inactive"
+        membership_hint = "Submit payment below"
+
+    if member.pending_trainer:
+        trainer_hint = "Request pending"
+    else:
+        trainer_hint = "Assigned coach"
+
     content = (
         '<header class="page-header">'
         f'<div><p class="eyebrow">Member workspace</p>'
         f'<h1 class="page-title">Welcome back, {e(request.user.first_name or request.user.username)}</h1>'
         '<p class="subtitle">Track your membership, BMI, GPS attendance, workouts, and payments.</p></div>'
-        f'{badge("Membership active" if current else "No active membership", "success" if current else "secondary")}'
+        f'{badge(membership_label, membership_variant)}'
         "</header>"
         f'{"".join(banners)}{form_errors_banner(errors)}'
         '<section class="grid grid-4 mb-3">'
-        f'{stat_card("Membership plan", current.plan.name if current else "Inactive", f"Expires {current.expiry_date}" if current else "Submit payment below", small_value=True)}'
+        f'{stat_card("Membership plan", membership_plan, membership_hint, small_value=True)}'
         f'{stat_card("Body Mass Index", bmi_card_value, f"{member.height} cm · {member.weight} kg", small_value=True)}'
-        f'{stat_card("Trainer", str(member.assigned_trainer or "Not assigned"), "Request pending" if member.pending_trainer else "Assigned coach", small_value=True)}'
+        f'{stat_card("Trainer", str(member.assigned_trainer or "Not assigned"), trainer_hint, small_value=True)}'
         f'{stat_card("Attendance", att_card_value, att_card_hint, small_value=True)}'
         "</section>"
         '<div class="grid grid-split-7-5 mb-3">'
@@ -237,17 +283,36 @@ def member_dashboard_page(request, data, values=None, errors=None):
     return page(request, "Member dashboard", content, active_nav="overview", extra_body_end=GEOFENCE_JS)
 
 
-# Printable payment invoice.
+# --- Printable payment invoice ---
 def invoice_page(request, payment, gym_settings):
     amount = f"{payment.amount:,.2f}"
-    back_url = reverse("admin_payments") if db.user_role(request.user) == "admin" else reverse("member_dashboard")
-    gym_name = gym_settings.gym_name if gym_settings else "Gym Flow"
+    if db.user_role(request.user) == "admin":
+        back_url = reverse("admin_payments")
+    else:
+        back_url = reverse("member_dashboard")
+
+    if gym_settings:
+        gym_name = gym_settings.gym_name
+    else:
+        gym_name = "Gym Flow"
+
     verified_info = ""
     if payment.verified_at:
-        ver_by = f" by {e(payment.verified_by_name)}" if payment.verified_by_name else ""
+        if payment.verified_by_name:
+            ver_by = f" by {e(payment.verified_by_name)}"
+        else:
+            ver_by = ""
         verified_info = f'<div class="small muted">Verified {e(payment.verified_at.strftime("%Y-%m-%d %H:%M"))}{ver_by}</div>'
-    ref_html = f'<div class="small"><strong>Transaction Ref:</strong> <code>{e(payment.transaction_ref)}</code></div>' if payment.transaction_ref else '<div class="small muted">Desk cash receipt</div>'
-    remarks_html = f'<p class="small mt-2 mb-0"><strong>Remarks:</strong> {e(payment.remarks)}</p>' if payment.remarks else ""
+
+    if payment.transaction_ref:
+        ref_html = f'<div class="small"><strong>Transaction Ref:</strong> <code>{e(payment.transaction_ref)}</code></div>'
+    else:
+        ref_html = '<div class="small muted">Desk cash receipt</div>'
+
+    if payment.remarks:
+        remarks_html = f'<p class="small mt-2 mb-0"><strong>Remarks:</strong> {e(payment.remarks)}</p>'
+    else:
+        remarks_html = ""
     content = (
         '<div class="row-between mb-3 no-print">'
         f'<a class="btn btn-outline" href="{e(back_url)}">Back</a>'

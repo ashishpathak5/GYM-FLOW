@@ -9,6 +9,12 @@ from django.shortcuts import redirect
 from . import db
 
 
+# Trainer sessions last one hour without activity.
+TRAINER_TIMEOUT_SECONDS = 3600
+# Members and admins use Django's default 30-minute session age.
+DEFAULT_TIMEOUT_SECONDS = settings.SESSION_COOKIE_AGE
+
+
 class AnonymousUser:
     is_authenticated = False
     is_anonymous = True
@@ -31,9 +37,13 @@ class RawAuthenticationMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        # Load the user's ID from the session and resolve the raw-SQL user record.
         db.ensure_db()
         user_id = request.session.get("user_id")
-        request.user = db.get_user(user_id) if type(user_id) is int else None
+        if type(user_id) is int:
+            request.user = db.get_user(user_id)
+        else:
+            request.user = None
         if request.user is None:
             request.user = AnonymousUser()
             request.session.pop("user_id", None)
@@ -67,7 +77,12 @@ class RoleSessionTimeoutMiddleware:
         if was_authenticated:
             now = time.time()
             role = request.session.get("role")
-            timeout = 3600 if role == "trainer" else settings.SESSION_COOKIE_AGE  # Change Trainer timeout (seconds, 3600 = 60 min) here; Member/Admin use settings.SESSION_COOKIE_AGE.
+            if role == "trainer":
+                timeout = TRAINER_TIMEOUT_SECONDS
+            else:
+                timeout = DEFAULT_TIMEOUT_SECONDS
+
+            # Compare the saved activity time with this role's timeout.
             last_activity = request.session.get(self.session_key)
             try:
                 expired = (
@@ -80,6 +95,7 @@ class RoleSessionTimeoutMiddleware:
             if expired:
                 login_url_name = self.login_urls.get(role, "login_member")
                 request.session.flush()
+                # Preserve the warning through the redirect, then remove the role cookie.
                 messages.warning(request, self.warning_message)
                 response = redirect(login_url_name)
                 self._clear_role_cookie(response)
@@ -87,6 +103,7 @@ class RoleSessionTimeoutMiddleware:
             request.session[self.session_key] = now
             request.session.set_expiry(timeout)
         else:
+            # If the browser dropped sessionid, use the longer-lived role cookie once.
             expired_role = request.COOKIES.get(self.role_cookie)
             login_url_name = self.login_urls.get(expired_role)
             if (
@@ -95,6 +112,7 @@ class RoleSessionTimeoutMiddleware:
             ):
                 messages.warning(request, self.warning_message)
                 response = redirect(login_url_name)
+                # Clearing the cookie prevents this warning redirect from repeating.
                 self._clear_role_cookie(response)
                 return response
 
@@ -102,19 +120,24 @@ class RoleSessionTimeoutMiddleware:
         if request.session.get("user_id"):
             now = time.time()
             role = request.session.get("role", "member")
-            timeout = 3600 if role == "trainer" else settings.SESSION_COOKIE_AGE  # Keep in sync with the timeout value above.
+            if role == "trainer":
+                timeout = TRAINER_TIMEOUT_SECONDS
+            else:
+                timeout = DEFAULT_TIMEOUT_SECONDS
             request.session[self.session_key] = now
             request.session.set_expiry(timeout)
+            # Remember the role longer than the session so expiry can be explained.
             response.set_cookie(
                 self.role_cookie,
                 role,
-                max_age=2 * timeout,
+                max_age=max(24 * 60 * 60, timeout + 1),
                 secure=request.is_secure(),
                 httponly=True,
                 samesite="Lax",
                 path=settings.SESSION_COOKIE_PATH,
             )
         elif was_authenticated:
+            # Manual logout must not leave behind an expiry marker.
             self._clear_role_cookie(response)
         return response
 

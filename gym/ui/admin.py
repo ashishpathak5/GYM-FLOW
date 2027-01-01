@@ -1,6 +1,6 @@
 """Administrator dashboard, management, settings, and CRUD pages."""
 
-# Viva: administrator management, approvals, attendance, and catalog UI lives here.
+# Administrator management, approvals, attendance, and catalog pages.
 from django.urls import reverse
 
 from .common import (
@@ -20,14 +20,17 @@ from .common import (
 )
 
 
-# Dashboard, user management, reporting, and catalog overview.
+# --- Shared form builder for the management dashboard ---
 def _creation_form(request, action, fields, errors=None, id_prefix="add", cols=2):
     errors = errors or {}
     rendered = "".join(
         input_field(name, label, value, typ, errors.get(name, ""), attrs, id_prefix=id_prefix)
         for name, label, typ, value, attrs in fields
     )
-    grid_cls = "grid grid-2" if cols == 2 else "grid grid-3"
+    if cols == 2:
+        grid_cls = "grid grid-2"
+    else:
+        grid_cls = "grid grid-3"
     return (
         f'<form method="post" class="mt-2" novalidate>{csrf_input(request)}'
         f'<input type="hidden" name="action" value="{e(action)}">'
@@ -36,6 +39,7 @@ def _creation_form(request, action, fields, errors=None, id_prefix="add", cols=2
         '<button class="btn btn-success btn-sm" type="submit">Save</button></form>'
     )
 
+# --- Admin dashboard, status badges, and attendance summary ---
 def admin_dashboard_page(request, data, form_errors=None, form_values=None):
     form_errors, form_values = form_errors or {}, form_values or {}
     m_vals = form_values.get("add_member", {})
@@ -114,32 +118,60 @@ def admin_dashboard_page(request, data, form_errors=None, form_values=None):
         for item in data["exercises"]
     ) or '<p class="muted small mb-0">No exercises configured.</p>'
 
-    inside_list = "".join(
-        f'<div class="list-row"><div><strong>{e(r.user.get_full_name() or r.user.username)}</strong>'
-        f'<div class="small muted">{e(r.role_label)} · {e(r.get_method_display())}'
-        f'{" · " + _format_distance(r.check_in_distance_m) if r.check_in_distance_m is not None else ""}</div></div>'
-        f'<span class="small nowrap">{e(r.check_in_time.strftime("%H:%M"))}</span></div>'
-        for r in data["inside_attendance"]
-    ) or '<p class="small muted mb-0">No active sessions.</p>'
-    checked_out_list = "".join(
-        f'<div class="list-row"><div><strong>{e(r.user.get_full_name() or r.user.username)}</strong>'
-        f'<div class="small muted">{e(r.role_label)} · {e(r.get_method_display())}</div></div>'
-        f'<span class="small nowrap">{e(r.check_out_time.strftime("%H:%M") if r.check_out_time else "—")}</span></div>'
-        for r in data["checked_out_today"]
-    ) or '<p class="small muted mb-0">No check-outs today.</p>'
+    inside_rows = []
+    for record in data["inside_attendance"]:
+        if record.check_in_distance_m is not None:
+            distance_text = f" · {_format_distance(record.check_in_distance_m)}"
+        else:
+            distance_text = ""
+        inside_rows.append(
+            f'<div class="list-row"><div><strong>{e(record.user.get_full_name() or record.user.username)}</strong>'
+            f'<div class="small muted">{e(record.role_label)} · {e(record.get_method_display())}'
+            f'{distance_text}</div></div>'
+            f'<span class="small nowrap">{e(record.check_in_time.strftime("%H:%M"))}</span></div>'
+        )
+    inside_list = "".join(inside_rows)
+    if not inside_list:
+        inside_list = '<p class="small muted mb-0">No active sessions.</p>'
+
+    checked_out_rows = []
+    for record in data["checked_out_today"]:
+        if record.check_out_time:
+            checkout_label = record.check_out_time.strftime("%H:%M")
+        else:
+            checkout_label = "—"
+        checked_out_rows.append(
+            f'<div class="list-row"><div><strong>{e(record.user.get_full_name() or record.user.username)}</strong>'
+            f'<div class="small muted">{e(record.role_label)} · {e(record.get_method_display())}</div></div>'
+            f'<span class="small nowrap">{e(checkout_label)}</span></div>'
+        )
+    checked_out_list = "".join(checked_out_rows)
+    if not checked_out_list:
+        checked_out_list = '<p class="small muted mb-0">No check-outs today.</p>'
     absent_m = "".join(f'<div class="list-row"><span>{e(x.user.get_full_name() or x.user.username)}</span></div>' for x in data["absent_members"]) or '<div class="small muted">None</div>'
     absent_t = "".join(f'<div class="list-row"><span>{e(x.user.get_full_name() or x.user.username)}</span></div>' for x in data["absent_trainers"]) or '<div class="small muted">None</div>'
 
-    history_rows = [
-        f'<tr><td><strong>{e(r.user.get_full_name() or r.user.username)}</strong></td>'
-        f'<td>{e(r.role_label)}</td><td>{e(r.date)}</td>'
-        f'<td>{e(r.check_in_time.strftime("%H:%M"))}</td>'
-        f'<td>{e(r.check_out_time.strftime("%H:%M") if r.check_out_time else "—")}</td>'
-        f'<td>{_format_distance(r.check_in_distance_m)} / {_format_distance(r.check_out_distance_m)}</td>'
-        f'<td>{badge(r.get_method_display(), "info" if r.verification_method == "gps" else "warning")}</td>'
-        f'<td>{e(r.get_status_display())}</td></tr>'
-        for r in data["attendance_records"]
-    ]
+    history_rows = []
+    for record in data["attendance_records"]:
+        if record.check_out_time:
+            checkout_label = record.check_out_time.strftime("%H:%M")
+        else:
+            checkout_label = "—"
+
+        if record.verification_method == "gps":
+            method_variant = "info"
+        else:
+            method_variant = "warning"
+
+        history_rows.append(
+            f'<tr><td><strong>{e(record.user.get_full_name() or record.user.username)}</strong></td>'
+            f'<td>{e(record.role_label)}</td><td>{e(record.date)}</td>'
+            f'<td>{e(record.check_in_time.strftime("%H:%M"))}</td>'
+            f'<td>{e(checkout_label)}</td>'
+            f'<td>{_format_distance(record.check_in_distance_m)} / {_format_distance(record.check_out_distance_m)}</td>'
+            f'<td>{badge(record.get_method_display(), method_variant)}</td>'
+            f'<td>{e(record.get_status_display())}</td></tr>'
+        )
     active_rows = [
         f'<tr><td><strong>{e(m.user.get_full_name() or m.user.username)}</strong>'
         f'<div class="small muted">{e(m.user.email)}</div></td>'
@@ -160,10 +192,20 @@ def admin_dashboard_page(request, data, form_errors=None, form_values=None):
         for m in data["pending_approvals"]
     ) or '<p class="small muted mb-0">No trainer requests need review.</p>'
 
-    role_options = "".join(
-        f'<option value="{val}"{" selected" if data["selected_attendance_role"] == val else ""}>{e(lbl)}</option>'
-        for val, lbl in (("all", "Members and trainers"), ("member", "Members"), ("trainer", "Trainers"))
-    )
+    role_option_rows = []
+    for value, label in (
+        ("all", "Members and trainers"),
+        ("member", "Members"),
+        ("trainer", "Trainers"),
+    ):
+        if data["selected_attendance_role"] == value:
+            selected_attribute = " selected"
+        else:
+            selected_attribute = ""
+        role_option_rows.append(
+            f'<option value="{value}"{selected_attribute}>{e(label)}</option>'
+        )
+    role_options = "".join(role_option_rows)
     gs = data["gym_settings"]
     pending_pay_count = data["pending_payment_count"]
     revenue_label = f'NPR {data["revenue"]:,.2f}'
@@ -171,7 +213,23 @@ def admin_dashboard_page(request, data, form_errors=None, form_values=None):
     active_member_hint = f'{data["active_member_count"]} active paid'
     checked_out_hint = f'{data["checked_out_count"]} checked out today'
     pending_tr_hint = f'{data["pending_approval_count"]} pending reqs'
-    pending_pay_suffix = f" ({pending_pay_count} pending)" if pending_pay_count else ""
+    if pending_pay_count:
+        pending_pay_suffix = f" ({pending_pay_count} pending)"
+    else:
+        pending_pay_suffix = ""
+    member_details_open = ""
+    trainer_details_open = ""
+    equipment_details_open = ""
+    exercise_details_open = ""
+    if form_errors.get("add_member"):
+        member_details_open = " open"
+    if form_errors.get("add_trainer"):
+        trainer_details_open = " open"
+    if form_errors.get("add_equipment"):
+        equipment_details_open = " open"
+    if form_errors.get("add_exercise"):
+        exercise_details_open = " open"
+
     content = (
         '<header class="page-header">'
         f'<div><p class="eyebrow">Management overview</p>'
@@ -211,20 +269,20 @@ def admin_dashboard_page(request, data, form_errors=None, form_values=None):
         '<div class="grid grid-2 mb-3">'
         '<section id="members" class="card"><h2 class="section-title">Members</h2>'
         + table_html([("Member", ""), ("Membership", ""), ("Trainer", ""), ("Actions", "text-end")], member_rows, "No members found.")
-        + f'<details class="mt-2"{" open" if form_errors.get("add_member") else ""}><summary>Create member account</summary>'
+        + f'<details class="mt-2"{member_details_open}><summary>Create member account</summary>'
         + _creation_form(request, "add_member", member_fields, form_errors.get("add_member"), id_prefix="addm")
         + "</details></section>"
         '<section id="trainers" class="card"><h2 class="section-title">Trainers</h2>'
         + table_html([("Trainer", ""), ("Specialization", ""), ("Actions", "text-end")], trainer_rows, "No trainers found.")
-        + f'<details class="mt-2"{" open" if form_errors.get("add_trainer") else ""}><summary>Create trainer account</summary>'
+        + f'<details class="mt-2"{trainer_details_open}><summary>Create trainer account</summary>'
         + _creation_form(request, "add_trainer", trainer_fields, form_errors.get("add_trainer"), id_prefix="addt")
         + "</details></section></div>"
         '<div class="grid grid-2 mb-3">'
         f'<section class="card"><h2 class="section-title">Equipment status</h2><div class="stack-sm">{equipment_list}</div>'
-        f'<details class="mt-2"{" open" if form_errors.get("add_equipment") else ""}><summary>Add equipment</summary>'
+        f'<details class="mt-2"{equipment_details_open}><summary>Add equipment</summary>'
         f'{_creation_form(request, "add_equipment", eq_fields, form_errors.get("add_equipment"), id_prefix="addeq", cols=3)}</details></section>'
         f'<section class="card"><h2 class="section-title">Exercise catalog</h2><div class="stack-sm">{exercise_list}</div>'
-        f'<details class="mt-2"{" open" if form_errors.get("add_exercise") else ""}><summary>Add exercise</summary>'
+        f'<details class="mt-2"{exercise_details_open}><summary>Add exercise</summary>'
         f'{_creation_form(request, "add_exercise", ex_fields, form_errors.get("add_exercise"), id_prefix="addex", cols=3)}</details></section></div>'
         '<div class="grid grid-split-8-4 mb-3">'
         '<section id="payments" class="card"><h2 class="section-title">Active paid members</h2>'
@@ -249,6 +307,7 @@ def admin_dashboard_page(request, data, form_errors=None, form_values=None):
     )
     return page(request, "Admin dashboard", content, active_nav="overview")
 
+# --- Admin cash collection form and online payment approval queue ---
 def admin_payments_page(request, pending_payments, all_payments, members, plans, revenue, values=None, errors=None):
     values, errors = values or {}, errors or {}
     member_options = [("", "Select a member")]
@@ -295,7 +354,10 @@ def admin_payments_page(request, pending_payments, all_payments, members, plans,
     history_rows = []
     for pay in all_payments:
         member_name = pay.member.user.get_full_name() or pay.member.user.username
-        remarks_div = f'<div class="small muted">{e(pay.remarks)}</div>' if pay.remarks else ""
+        if pay.remarks:
+            remarks_div = f'<div class="small muted">{e(pay.remarks)}</div>'
+        else:
+            remarks_div = ""
         history_rows.append(
             f'<tr><td>GF-{pay.pk:06d}</td><td><strong>{e(member_name)}</strong></td>'
             f'<td>{e(pay.plan.name)}</td><td class="nowrap">NPR {e(pay.amount)}</td>'
@@ -339,16 +401,41 @@ def admin_payments_page(request, pending_payments, all_payments, members, plans,
     return page(request, "Payments & approvals", content, active_nav="payments")
 
 
-# Gym settings and manual attendance overrides.
+# --- Gym location, geofence, and payment wallet settings ---
 def admin_settings_page(request, settings_row, values=None, errors=None):
     values, errors = values or {}, errors or {}
+    admin_email = values.get("admin_email", request.user.email)
+    if errors.get("admin_email"):
+        admin_email_error = (
+            f'<div class="field-error">{e(errors["admin_email"])}</div>'
+        )
+    else:
+        admin_email_error = ""
+
+    # Keep password-recovery email separate from the gym settings form.
+    admin_email_form = (
+        '<section class="card auth-card-wide">'
+        '<p class="eyebrow">Account recovery</p>'
+        '<h2 class="section-title">Admin Account Email (Password Recovery)</h2>'
+        '<p class="small muted">Used to receive 6-digit verification codes during Admin password recovery.</p>'
+        f'<form method="post">{csrf_input(request)}'
+        '<input type="hidden" name="action" value="update_admin_email">'
+        '<div class="field">'
+        '<label class="form-label" for="admin-recovery-email">Admin recovery email</label>'
+        f'<input class="form-control" id="admin-recovery-email" name="admin_email" '
+        f'type="email" value="{e(admin_email)}" required autocomplete="email">'
+        f'{admin_email_error}</div>'
+        '<button class="btn btn-primary mt-2" type="submit">Update Admin Email</button>'
+        '</form></section>'
+    )
     content = (
+        '<div class="grid grid-2">'
+        '<section class="card auth-card-wide">'
         '<header class="page-header">'
         '<div><p class="eyebrow">Configuration</p>'
         '<h1 class="page-title">Gym settings</h1>'
         '<p class="subtitle">Configure geofence location, allowed check-in radius, and eSewa/Khalti wallet IDs.</p></div>'
         f'<a class="btn btn-outline" href="{e(reverse("admin_dashboard"))}">Back to dashboard</a></header>'
-        '<section class="card auth-card-wide">'
         f'{form_errors_banner(errors)}'
         f'<form method="post" novalidate>{csrf_input(request)}'
         f'{input_field("gym_name", "Gym name", values.get("gym_name", settings_row.gym_name), "text", errors.get("gym_name", ""), "required", id_prefix="set")}'
@@ -367,9 +454,11 @@ def admin_settings_page(request, settings_row, values=None, errors=None):
         + '</div>'
         f'<p class="form-hint mb-3">Last updated: {e(settings_row.updated_at)}</p>'
         '<button class="btn btn-primary" type="submit">Save gym settings</button></form></section>'
+        f'{admin_email_form}</div>'
     )
     return page(request, "Gym settings", content, active_nav="settings", extra_body_end=SETTINGS_GEO_JS)
 
+# --- Admin attendance search and manual override page ---
 def attendance_override_page(request, targets, search_query, today):
     rows = []
     for target in targets:
@@ -377,14 +466,20 @@ def attendance_override_page(request, targets, search_query, today):
         user = profile.user
         if record and record.status == "INSIDE_GYM":
             in_label = f'In at {record.check_in_time.strftime("%H:%M")}'
-            dist_suffix = f" · {_format_distance(record.check_in_distance_m)}" if record.check_in_distance_m is not None else ""
+            if record.check_in_distance_m is not None:
+                dist_suffix = f" · {_format_distance(record.check_in_distance_m)}"
+            else:
+                dist_suffix = ""
             status_html = (
                 f'{badge(in_label, "success")} '
                 f'<span class="small muted">{e(record.get_method_display())}{e(dist_suffix)}</span>'
             )
             action, button, btn_cls = "check_out", "Override Check Out", "btn-outline-danger"
         elif record:
-            out_label = record.check_out_time.strftime("%H:%M") if record.check_out_time else "—"
+            if record.check_out_time:
+                out_label = record.check_out_time.strftime("%H:%M")
+            else:
+                out_label = "—"
             status_html = f'{badge(f"Out at {out_label}", "secondary")} <span class="small muted">{e(record.get_method_display())}</span>'
             action, button, btn_cls = "check_in", "Override Check In", "btn-success"
         else:
@@ -424,6 +519,7 @@ def attendance_override_page(request, targets, search_query, today):
     )
     return page(request, "Manual attendance override", content, active_nav="attendance")
 
+# --- Admin member and trainer profile editor ---
 def edit_profile_page(request, role, profile, values=None, errors=None, trainers=()):
     values, errors = values or {}, errors or {}
     user = profile.user
@@ -478,7 +574,7 @@ def edit_profile_page(request, role, profile, values=None, errors=None, trainers
     return page(request, f"Edit {role}", content, active_nav="overview")
 
 
-# Membership plan, exercise, and equipment CRUD.
+# --- Catalog landing page and plan, exercise, and equipment forms ---
 def catalog_index_page(request):
     sections = [
         ("plan", "Membership plans", "Create, edit, and remove subscription plans, durations, and pricing."),
@@ -500,6 +596,7 @@ def catalog_index_page(request):
     )
     return page(request, "Plans & catalog", content, active_nav="catalog")
 
+# --- Catalog item editor and catalog listing page ---
 def catalog_page(request, kind, objects, item=None, values=None, errors=None):
     values, errors = values or {}, errors or {}
     specs = {
@@ -532,15 +629,39 @@ def catalog_page(request, kind, objects, item=None, values=None, errors=None):
         ),
     }
     heading, col_label, fields = specs[kind]
-    form_parts = "".join(
-        input_field(
-            name, label,
-            values.get(name, getattr(item, name, "") if item else ""),
-            typ, errors.get(name, ""), attrs, id_prefix=f"cat_{kind}",
+    rendered_fields = []
+    for name, label, typ, attrs in fields:
+        if name in values:
+            field_value = values[name]
+        elif item:
+            field_value = getattr(item, name, "")
+        else:
+            field_value = ""
+
+        rendered_fields.append(
+            input_field(
+                name,
+                label,
+                field_value,
+                typ,
+                errors.get(name, ""),
+                attrs,
+                id_prefix=f"cat_{kind}",
+            )
         )
-        for name, label, typ, attrs in fields
-    )
-    action_value = "update" if item else "create"
+    form_parts = "".join(rendered_fields)
+    if item:
+        action_value = "update"
+        submit_label = "Save changes"
+    else:
+        action_value = "create"
+        submit_label = "Create " + kind
+
+    if item:
+        object_id_input = f'<input type="hidden" name="object_id" value="{e(item.pk)}">'
+    else:
+        object_id_input = ""
+
     cancel_link = (
         f'<a class="btn btn-outline" href="{e(reverse("admin_catalog_kind", args=[kind]))}">Cancel</a>'
         if item
@@ -550,10 +671,10 @@ def catalog_page(request, kind, objects, item=None, values=None, errors=None):
         f'<form method="post" class="card mb-3" novalidate>{csrf_input(request)}'
         f'{form_errors_banner(errors)}'
         f'<input type="hidden" name="action" value="{action_value}">'
-        + (f'<input type="hidden" name="object_id" value="{e(item.pk)}">' if item else "")
+        + object_id_input
         + f'<div class="grid grid-3">{form_parts}</div>'
         f'<div class="row-inline"><button class="btn btn-primary" type="submit">'
-        f'{"Save changes" if item else "Create " + kind}</button>{cancel_link}</div></form>'
+        f'{submit_label}</button>{cancel_link}</div></form>'
     )
     rows = []
     for obj in objects:
